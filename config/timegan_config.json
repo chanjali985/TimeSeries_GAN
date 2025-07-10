@@ -1,0 +1,8 @@
+{
+  "sequence_length": 24,
+  "features": ["cpu_util_percent", "memory", "power"],
+  "batch_size": 64,
+  "epochs": 50,
+  "hidden_dim": 24,
+  "noise_dim": 3
+}
