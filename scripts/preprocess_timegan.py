@@ -42,6 +42,10 @@ df[FEATURES] = scaler.fit_transform(df[FEATURES])                 # Normalize se
 dump(scaler, SCALER_PATH)                                         # Save the scaler
 print(f'[INFO] Scaler saved to {SCALER_PATH}')
 
+# Scale the load condition using the same scaler as cpu_util_percent
+# We only care about the first feature (cpu_util_percent)
+load_col_scaled = scaler.transform([[LOAD_CONDITION, df['memory'].mean(), df['power'].mean()]])[0][0]
+
 # Step 4: Generate overlapping sequences with conditioning
 print('[INFO] Creating sequences with load condition...')
 data = df[FEATURES].values                                        # Extract feature matrix
@@ -49,7 +53,7 @@ sequences = []
 
 for i in range(len(data) - SEQUENCE_LENGTH + 1):
     seq = data[i:i+SEQUENCE_LENGTH]                           # Extract a window of features
-    load_col = np.full((SEQUENCE_LENGTH, 1), LOAD_CONDITION)  # Constant condition for each timestep
+    load_col = np.full((SEQUENCE_LENGTH, 1), load_col_scaled)  # Use scaled value
     seq_cond = np.concatenate([seq, load_col], axis=1)         # Append condition to features
     sequences.append(seq_cond)                                 # Save sequence
 

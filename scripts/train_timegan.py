@@ -13,8 +13,7 @@ with open(CONFIG_PATH) as f:
 SEQUENCE_PATH = os.path.join('data', 'timegan_sequences.npy')
 sequences = np.load(SEQUENCE_PATH)  # shape: (num_sequences, seq_len, num_features)
 seq_len = sequences.shape[1]
-feature_dim = len(config['features'])
-input_dim = feature_dim
+input_dim = sequences.shape[2]  # Automatically matches the number of features in the data (including condition)
 hidden_dim = config['hidden_dim']
 noise_dim = config['noise_dim']
 batch_size = 128

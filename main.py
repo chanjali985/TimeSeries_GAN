@@ -6,10 +6,10 @@ SCRIPT_DIR = os.path.join(os.getcwd(), "scripts")
 
 # Define script paths (updated to use generate_timegan.py with --load 60)
 scripts = [
-    ("preprocess.py", []),
+    ("preprocess_timegan.py", []),
     ("train_timegan.py", []),
     ("generate_timegan.py", ["--load", "60"]),
-    ("evaluate_synthetic_quality.py", [])
+    ("evaluate_timegan.py", [])
 ]
 
 print(" Starting TimeGAN pipeline...\n")
