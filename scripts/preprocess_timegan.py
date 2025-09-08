@@ -4,60 +4,119 @@ import os
 import json
 from sklearn.preprocessing import MinMaxScaler
 from joblib import dump
+import warnings
+warnings.filterwarnings('ignore')
 
-# Define paths to config and data files
-CONFIG_PATH = os.path.join('config', 'timegan_config.json')    # Path to configuration file
-RAW_PATH = os.path.join('data', 'raw_data.csv')                   # Raw CSV time-series data
-SEQUENCE_PATH = os.path.join('data', 'timegan_sequences.npy') #Output .npy file for sequences
-SCALER_PATH = os.path.join('data', 'timegan_scaler.save')         # File to save the feature scaler
+# --- Configuration Paths ---
+CONFIG_PATH = os.path.join('config', 'timegan_config.json')
+RAW_PATH = os.path.join('data', 'raw_data.csv')
+SEQUENCE_PATH = os.path.join('data', 'timegan_sequences.npy')
+SCALER_PATH = os.path.join('data', 'timegan_scaler.save')
 
-# Load configuration values
+# --- Load configuration ---
 with open(CONFIG_PATH) as f:
     config = json.load(f)
 
-SEQUENCE_LENGTH = config['sequence_length']               # Number of time steps per sequence
-FEATURES = config['features']                                # List of feature column names
-LOAD_CONDITION = config.get('load_condition', 60.0) #Default conditioning value (e.g., CPU load)
+SEQUENCE_LENGTH = config['sequence_length']
+FEATURES = config['features']
+LOAD_CONDITIONS = config['load_conditions']
+SAMPLES_PER_LOAD = config['training']['samples_per_load']
 
-# Step 1: Load and sort the raw data
+# --- Load data ---
 print('[INFO] Loading raw data...')
 df = pd.read_csv(RAW_PATH)
-df['timestamp'] = pd.to_datetime(df['timestamp'])  #  Convert timestamp column to datetime type for proper time operations
-df = df.sort_values(by='timestamp')                #  Ensure data is sorted chronologically (important for time-series modeling)
-df.set_index('timestamp', inplace=True)            #  Set timestamp as index so we can resample the data based on time intervals
+df['timestamp'] = pd.to_datetime(df['timestamp'])
+df = df.sort_values(by='timestamp')
+df.set_index('timestamp', inplace=True)
 
-# Step 2: Resample to 30-minute intervals and interpolate missing values
-print('[INFO] Resampling to 30-minute intervals...')
-#  Resample the data to uniform 30-minute intervals so that each row is equally spaced in time
-# This is important because TimeGAN assumes equal spacing between time steps
-#  We take the mean of values within each 30-minute window
-#  Interpolate missing values to fill gaps caused by resampling where no data point existed
-df = df.resample('30T').mean().interpolate()
+# --- Filter invalid rows ---
+print('[INFO] Filtering out invalid or corrupted values...')
+pre_drop = len(df)
+df = df[
+    (df['cpu_util_percent'].between(0, 100)) &
+    (df['memory'].between(0, 100)) &
+    (df['power'].between(0, 500))
+]
+print(f'[INFO] Dropped {pre_drop - len(df)} rows due to filtering.')
 
+# --- Resample if needed ---
+if (df.index.to_series().diff().dt.total_seconds().dropna() != 60).any():
+    print('[INFO] Resampling to 1-minute intervals...')
+    df = df.resample('1T').mean().interpolate()
+else:
+    print('[INFO] Data already at 1-minute intervals.')
 
-# Step 3: Scale feature values between 0 and 1
+# --- Normalize features ---
 print('[INFO] Scaling features...')
 scaler = MinMaxScaler()
-df[FEATURES] = scaler.fit_transform(df[FEATURES])                 # Normalize selected features
-dump(scaler, SCALER_PATH)                                         # Save the scaler
+df[FEATURES] = scaler.fit_transform(df[FEATURES])
+dump(scaler, SCALER_PATH)
 print(f'[INFO] Scaler saved to {SCALER_PATH}')
 
-# Scale the load condition using the same scaler as cpu_util_percent
-# We only care about the first feature (cpu_util_percent)
-load_col_scaled = scaler.transform([[LOAD_CONDITION, df['memory'].mean(), df['power'].mean()]])[0][0]
+# Log feature ranges
+for feature in FEATURES:
+    print(f'[INFO] {feature} scaled range: min={df[feature].min():.4f}, max={df[feature].max():.4f}')
 
-# Step 4: Generate overlapping sequences with conditioning
-print('[INFO] Creating sequences with load condition...')
-data = df[FEATURES].values                                        # Extract feature matrix
-sequences = []
+# --- Save processed data ---
+processed_csv_path = os.path.join('data', 'processed_data.csv')
+if 'machine_id' in df.columns:
+    df.reset_index()[['timestamp', 'machine_id'] + FEATURES].to_csv(processed_csv_path, index=False)
+else:
+    df.reset_index()[['timestamp'] + FEATURES].to_csv(processed_csv_path, index=False)
+print(f'[INFO] Processed data saved to {processed_csv_path}')
 
-for i in range(len(data) - SEQUENCE_LENGTH + 1):
-    seq = data[i:i+SEQUENCE_LENGTH]                           # Extract a window of features
-    load_col = np.full((SEQUENCE_LENGTH, 1), load_col_scaled)  # Use scaled value
-    seq_cond = np.concatenate([seq, load_col], axis=1)         # Append condition to features
-    sequences.append(seq_cond)                                 # Save sequence
+# --- Create load-aware sequences ---
+print('[INFO] Creating load-aware sequences...')
+def create_sequences_by_load(data, load_conditions, sequence_length):
+    sequences_by_load = {load: [] for load in load_conditions}
+    if 'machine_id' in data.columns:
+        groups = data.groupby('machine_id')
+    else:
+        groups = [('global', data)]
+    
+    for _, group in groups:
+        group = group.sort_index()
+        if len(group) < sequence_length:
+            continue
+        data_values = group[FEATURES].values
+        for i in range(len(data_values) - sequence_length + 1):
+            seq = data_values[i:i + sequence_length]
+            avg_cpu_load = np.mean(seq[:, 0]) * 100  # Convert to percentage
+            target_load = min(load_conditions, key=lambda x: abs(x - avg_cpu_load))
+            load_condition = np.full((sequence_length, 1), target_load / 100.0)
+            seq_with_load = np.concatenate([seq, load_condition], axis=1)
+            sequences_by_load[target_load].append(seq_with_load)
+    
+    return sequences_by_load
 
-# Step 5: Save sequences as .npy file
-sequences = np.array(sequences)                          # Convert list to 3D NumPy array
-np.save(SEQUENCE_PATH, sequences)                                 # Save for model input
-print(f'[INFO] Saved {sequences.shape[0]} conditional sequences to {SEQUENCE_PATH}')
+sequences_by_load = create_sequences_by_load(df, LOAD_CONDITIONS, SEQUENCE_LENGTH)
+
+# --- Balance sequences ---
+print('[INFO] Balancing sequences across load conditions...')
+balanced_sequences = []
+load_stats = {}
+for load in LOAD_CONDITIONS:
+    sequences = sequences_by_load.get(load, [])
+    print(f'[INFO] Load {load}%: {len(sequences)} sequences')
+    if len(sequences) == 0:
+        print(f'[WARNING] No sequences for load {load}%. Consider adjusting data or load conditions.')
+        continue
+    if len(sequences) > SAMPLES_PER_LOAD:
+        indices = np.random.choice(len(sequences), SAMPLES_PER_LOAD, replace=False)
+        sequences = [sequences[i] for i in indices]
+    elif len(sequences) < SAMPLES_PER_LOAD:
+        repeat_factor = (SAMPLES_PER_LOAD // len(sequences)) + 1
+        sequences = sequences * repeat_factor
+        sequences = sequences[:SAMPLES_PER_LOAD]
+    load_stats[load] = len(sequences)
+    balanced_sequences.extend(sequences)
+
+balanced_sequences = np.array(balanced_sequences, dtype=np.float32)
+np.random.shuffle(balanced_sequences)
+print(f'[INFO] Final balanced dataset: {len(balanced_sequences)} sequences')
+for load, count in load_stats.items():
+    print(f'[INFO] Load {load}%: {count} sequences')
+
+# --- Save sequences ---
+np.save(SEQUENCE_PATH, balanced_sequences)
+print(f'[INFO] Saved {balanced_sequences.shape[0]} load-aware sequences to {SEQUENCE_PATH}')

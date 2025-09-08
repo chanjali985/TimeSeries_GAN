@@ -1,8 +1,0 @@
-{
-  "sequence_length": 24,
-  "condition_columns": ["cpu_util_percent"],
-  "feature_columns": ["memory", "power"],
-  "batch_size": 128,
-  "epochs": 50,
-  "num_samples": 100000
-}

@@ -1,8 +1,15 @@
 {
   "sequence_length": 24,
   "features": ["cpu_util_percent", "memory", "power"],
+  "load_conditions": [30.0, 60.0, 90.0],
+  "load_bins": [0.33, 0.66],
   "batch_size": 64,
-  "epochs": 50,
-  "hidden_dim": 24,
-  "noise_dim": 3
+  "epochs": 100,
+  "hidden_dim": 64,
+  "noise_dim": 3,
+  "training": {
+    "samples_per_load": 1000,
+    "validation_split": 0.2,
+    "conditioning_weight": 2.0
+  }
 }
